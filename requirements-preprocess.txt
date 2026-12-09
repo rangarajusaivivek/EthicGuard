@@ -1,0 +1,5 @@
+# Step 1 only (Windows/macOS/Linux laptop, no GPU needed)
+numpy>=1.26
+pandas>=2.1
+pyarrow>=14
+vaderSentiment>=3.3.2
