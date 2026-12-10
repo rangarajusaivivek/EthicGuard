@@ -47,6 +47,13 @@ fixed). Paired t-tests with Bonferroni correction in `make_tables`.
    pip install -r requirements-preprocess.txt
    python -m ethicguard.preprocess --cert <r6.2 folder> --answers <answers folder> --out work
    ```
+   *Labels only:* if `work/` was built before the labelling fix (commit after 83d446b), run
+   `python -m ethicguard.relabel --answers <answers folder> --work work` (seconds). It rebuilds
+   `labels.parquet` and the label counts in `preprocess_meta.json`, prints every changed
+   (user, day) with its split, and refuses to change a validation or test label.
+   Labelling rule: the account where the insider's action was logged is labelled; an action
+   under another account counts only after the insider logged on to that PC the same day
+   (credential misuse); viewing or receiving an email never counts.
 3. **Steps 2–4 — GPU:** upload `work/` to Google Drive as `MyDrive/EthicGuard/work` and
    run `notebooks/EthicGuard_colab.ipynb` on a GPU runtime. It runs the tests, embeds,
    runs every configuration × 5 seeds, and writes `results/` and `tables/tables.md`.

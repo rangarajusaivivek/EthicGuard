@@ -168,27 +168,95 @@ def http_features(path):
 
 DATE_RE = re.compile(r"^\d{1,2}/\d{1,2}/\d{4} \d{2}:\d{2}:\d{2}$")
 
+LABEL_RULE = (
+    "A user-day is malicious if the answer key lists an action of the insider on it, labelled on "
+    "the account where the action was logged. Actions are logon/logoff, removable-device, file and "
+    "web events, and sent emails; viewing or receiving an email is never an action. An event under "
+    "another account counts as the insider's action only if the insider had logged on to that same "
+    "PC earlier on the same day (credential misuse); otherwise it is a victim's or bystander's "
+    "event and is not labelled.")
+
+
+def _answer_events(path):
+    """Parse one answer-key detail file into (kind, ts, user, pc, activity) events."""
+    out = []
+    with open(path, newline="", encoding="utf-8", errors="replace") as f:
+        for row in csv.reader(f):
+            i = next((k for k, x in enumerate(row) if DATE_RE.match(x.strip())), None)
+            if i is None or len(row) < i + 3:
+                continue
+            kind = row[0].strip().lower()
+            ts = pd.to_datetime(row[i].strip(), format=DATE_FMT)
+            user, pc = row[i + 1].strip(), row[i + 2].strip()
+            if kind == "email":
+                # r5+ layout: ..., to, cc, bcc, from, activity, ...; r4 has no activity (sends only)
+                act = row[i + 7].strip() if len(row) > i + 7 and row[i + 7].strip() in ("Send", "View") else "Send"
+            elif kind == "logon":
+                act = row[i + 3].strip() if len(row) > i + 3 else ""
+            else:
+                act = ""
+            out.append((kind, ts, user, pc, act))
+    return out
+
+
+def _is_action(kind, act):
+    return kind in ("logon", "device", "file", "http") or (kind == "email" and act == "Send")
+
 
 def labels(answers_root, release="6.2"):
-    """Malicious user-days from the answer key (insiders.csv + per-insider event files)."""
+    """Malicious user-days from the answer key (insiders.csv + per-insider event files).
+
+    Returns (labels, insiders, audit). See LABEL_RULE for what is labelled.
+    """
     ins_path = find(answers_root, "insiders")
     ins = pd.read_csv(ins_path, dtype=str)
     ins.columns = [c.strip().lower() for c in ins.columns]
     ins = ins[ins["dataset"].astype(str).str.strip().isin([release, release.rstrip("0")])]
     rows, missing = [], []
+    audit = {"rule": LABEL_RULE, "events": 0, "insider_actions": 0, "credential_misuse_actions": 0,
+             "ignored_views": 0, "ignored_other_account_events": 0, "credential_misuse_user_days": []}
     for _, r in ins.iterrows():
         cand = glob.glob(os.path.join(answers_root, "**", r["details"]), recursive=True)
         if not cand:
             missing.append(r["details"])
             continue
-        with open(cand[0], newline="", encoding="utf-8", errors="replace") as f:
-            for row in csv.reader(f):
-                d = next((x for x in row if DATE_RE.match(x.strip())), None)
-                if d:
-                    rows.append((r["user"].strip(), pd.to_datetime(d, format=DATE_FMT).normalize(),
-                                 str(r["scenario"]).strip()))
+        insider, scen = r["user"].strip(), str(r["scenario"]).strip()
+        ev = _answer_events(cand[0])
+        # PCs the insider logged on to, and when first, per day (from the insider's own logon events)
+        first_logon = {}
+        for kind, ts, user, pc, act in ev:
+            if kind == "logon" and user == insider and act.lower() == "logon":
+                key = (pc, ts.normalize())
+                first_logon[key] = min(first_logon.get(key, ts), ts)
+        for kind, ts, user, pc, act in ev:
+            audit["events"] += 1
+            if not _is_action(kind, act):
+                audit["ignored_views"] += 1
+                continue
+            day = ts.normalize()
+            if user == insider:
+                audit["insider_actions"] += 1
+                rows.append((user, day, scen, insider, "insider_account"))
+                continue
+            t0 = first_logon.get((pc, day))
+            if t0 is not None and ts > t0:
+                audit["credential_misuse_actions"] += 1
+                rows.append((user, day, scen, insider, "credential_misuse"))
+                audit["credential_misuse_user_days"].append([user, str(day.date()), insider, pc])
+            else:
+                audit["ignored_other_account_events"] += 1
     if missing:
         raise FileNotFoundError(f"answer-key detail files missing: {missing[:5]} ...")
-    lab = pd.DataFrame(rows, columns=["user", "day", "scenario"]).drop_duplicates(["user", "day"])
+    lab = pd.DataFrame(rows, columns=["user", "day", "scenario", "insider", "basis"]).drop_duplicates(["user", "day"])
     lab["label"] = 1
-    return lab, ins
+    audit["credential_misuse_user_days"] = sorted(map(list, {tuple(x) for x in audit["credential_misuse_user_days"]}))
+    return lab.reset_index(drop=True), ins, audit
+
+
+def label_meta(lab, struct_keys):
+    """Counts written to preprocess_meta.json (the manuscript's numbers come from these)."""
+    m = lab[["user", "day"]].merge(struct_keys[["user", "day"]].drop_duplicates(), on=["user", "day"],
+                                   how="left", indicator=True)
+    return {"malicious_user_days": int(len(lab)),
+            "malicious_user_days_without_activity": int((m["_merge"] == "left_only").sum()),
+            "malicious_user_days_by_basis": {k: int(v) for k, v in lab["basis"].value_counts().items()}}

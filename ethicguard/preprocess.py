@@ -52,14 +52,12 @@ def main(argv=None):
             df[c] = 0
     df = df[["user", "day"] + C.STRUCT_FEATURES].sort_values(["user", "day"])
     df.to_parquet(os.path.join(a.out, "struct_counts.parquet"), index=False)
-    lab, ins = cert.labels(a.answers, a.release)
+    lab, ins, audit = cert.labels(a.answers, a.release)
     lab.to_parquet(os.path.join(a.out, "labels.parquet"), index=False)
     meta.update(user_days=int(len(df)), users=int(df["user"].nunique()),
                 first_day=str(df["day"].min().date()), last_day=str(df["day"].max().date()),
                 insiders=sorted(ins["user"].str.strip().unique().tolist()),
-                malicious_user_days=int(len(lab)),
-                malicious_user_days_without_activity=int(len(lab.merge(df[["user", "day"]], how="left",
-                                                                       indicator=True).query("_merge=='left_only'"))),
+                **cert.label_meta(lab, df), label_audit=audit,
                 seconds=round(time.time() - t0))
     for cand in [os.path.join(a.cert, "FIXTURE.json"), os.path.join(os.path.dirname(os.path.abspath(a.cert)), "FIXTURE.json")]:
         if os.path.exists(cand):
