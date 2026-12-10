@@ -98,7 +98,10 @@ def main(argv=None):
             models.lstm(S, users, split == 0, y, s)),
         "iforest": lambda s: (lambda sc: (sc, models.threshold(sc[split == 1], y[split == 1]), {}))(
             models.iforest(S[split == 0], S, s)[0]),
-        "text_only": lambda s: run_supervised(B, E, s, "mlp"),
+        # Text-only baseline (BERT-ITD analogue): MLP on the 64 PCA text scores, i.e. the T block
+        # of the fused features X[:, N_STRUCT:] that EthicGuard itself uses, with SMOTE on training
+        # rows. Not the raw 768-dim embeddings E: SMOTE + torch copies of E exceed Colab's 12.7 GB.
+        "text_only": lambda s: run_supervised(B, X[:, C.N_STRUCT:], s, "mlp"),
         "xgboost_ba": lambda s: run_supervised(B, S, s, "xgb"),
         "struct_only_ensemble": lambda s: run_ensemble(B, S, s, None),
         "ethicguard_nopp": lambda s: run_ensemble(B, X, s, None),
