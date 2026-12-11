@@ -14,12 +14,24 @@ from . import config as C
 from . import dp, evaluate, explain, features, models
 
 
-def run_ensemble(B, X, seed, sigma, shap_out=None):
+def run_ensemble(B, X, seed, sigma, shap_out=None, iforest_only=False):
+    """Stage 3 on (optionally privatised) X. iforest_only=True is the post-hoc Isolation-Forest-only
+    detector: no SMOTE, no MLP, w = 1; same privatisation, threshold rule, metrics and seed-file
+    format as the ensemble. SHAP is not available on that path."""
     y, split = B["df"]["label"].values, B["split"]
     tr, va, te = split == 0, split == 1, split == 2
     rng = np.random.default_rng(10_000 + seed)
     Xp = dp.privatize(X, sigma, rng) if sigma else X
     s_if, if_fn = models.iforest(Xp[tr], Xp, seed)
+    if iforest_only:
+        if shap_out is not None:
+            raise ValueError("SHAP is not wired for iforest_only configs")
+        score = s_if
+        tau = models.threshold(score[va], y[va])
+        return score, tau, {"ensemble_weight_iforest": 1.0,
+                            "weight_selection": {"fixed": True, "reason": "iforest_only (post-hoc)"},
+                            "smote": {"applied": False, "reason": "iforest_only: no supervised component"},
+                            "sigma": sigma, "iforest_only": True}
     Xs, ys, sm = models.smote(Xp[tr], y[tr], seed)
     p_clf, clf_fn = models.mlp(Xs, ys, Xp, seed)
     w, winfo = models.choose_weight(s_if[va], p_clf[va], y[va])
@@ -112,6 +124,15 @@ def main(argv=None):
     }
     for e, P in sweep.items():
         cfgs[f"sweep_eps_{e:g}"] = (lambda sig: (lambda s: run_ensemble(B, X, s, sig)))(P["sigma_analytic"])
+    # Post-hoc (Dec 10): Isolation-Forest-only detector, added after the fused ensemble's supervised
+    # MLP was found to invert on the test scenarios. Existing configs above are unchanged.
+    cfgs["iforest_only"] = lambda s: run_ensemble(B, X, s, None, iforest_only=True)
+    cfgs["iforest_only_struct"] = lambda s: run_ensemble(B, S, s, None, iforest_only=True)
+    cfgs["iforest_only_record"] = lambda s: run_ensemble(B, X, s, P_rec["sigma_analytic"], iforest_only=True)
+    cfgs["iforest_only_user"] = lambda s: run_ensemble(B, X, s, P_usr["sigma_analytic"], iforest_only=True)
+    for e, P in sweep.items():
+        cfgs[f"iforest_only_sweep_eps_{e:g}"] = (lambda sig: (lambda s: run_ensemble(B, X, s, sig, iforest_only=True)))(
+            P["sigma_analytic"])
     only = [c for c in a.only.split(",") if c]
     for name, fn in cfgs.items():
         if only and name not in only:
