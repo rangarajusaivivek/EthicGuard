@@ -22,6 +22,14 @@ TABLE3 = [("Structured logs only (24)", "struct_only_ensemble", "none"),
           ("+ email text (88) = NoPP", "ethicguard_nopp", "none"),
           ("+ record-level DP", "ethicguard_full_record", "record"),
           ("+ user-level DP (instead)", "ethicguard_full_user", "user")]
+# Post-hoc (Dec 10) Isolation-Forest-only rows. Kept in separate lists so the pre-specified rows, their
+# order and the Bonferroni m of the t-tests (computed from TABLE2 only) are unchanged.
+TABLE2_POSTHOC = [("", "Post-hoc: Isolation Forest only, fused X (88), no DP", "iforest_only"),
+                  ("", "Post-hoc: Isolation Forest only, structured S (24), no DP", "iforest_only_struct")]
+TABLE3_POSTHOC = [("Post-hoc IF-only: structured logs only (24)", "iforest_only_struct", "none"),
+                  ("Post-hoc IF-only: + email text (88)", "iforest_only", "none"),
+                  ("Post-hoc IF-only: + record-level DP", "iforest_only_record", "record"),
+                  ("Post-hoc IF-only: + user-level DP (instead)", "iforest_only_user", "user")]
 METRICS = ["precision", "recall", "f1", "auc_roc", "fpr"]
 
 
@@ -72,6 +80,15 @@ def main(argv=None):
         L.append(f"| {num} | {label} | " + " | ".join(ms(col(R, cfg, m), 4 if m == 'fpr' else 3) for m in METRICS)
                  + f" | {np.mean(det):.1f} / {R[cfg][min(R[cfg])]['test']['insiders_in_test']} |")
         J["table2"][cfg] = {m: col(R, cfg, m) for m in METRICS + ["insiders_detected"]}
+    J["table2_posthoc"] = {}
+    for num, label, cfg in TABLE2_POSTHOC:
+        if cfg not in R:
+            L.append(f"| {num} | {label} | not run | | | | | |")
+            continue
+        det = col(R, cfg, "insiders_detected")
+        L.append(f"| {num} | {label} | " + " | ".join(ms(col(R, cfg, m), 4 if m == 'fpr' else 3) for m in METRICS)
+                 + f" | {np.mean(det):.1f} / {R[cfg][min(R[cfg])]['test']['insiders_in_test']} |")
+        J["table2_posthoc"][cfg] = {m: col(R, cfg, m) for m in METRICS + ["insiders_detected"]}
     L += ["", "## Table III — ablation (test set)", "",
           "| Configuration | F1 | AUC-ROC | FPR | Privacy guarantee |", "|---|---|---|---|---|"]
     for label, cfg, unit in TABLE3:
@@ -83,6 +100,13 @@ def main(argv=None):
         t = [R["ethicguard_full_record"][s]["info"].get("shap", {}).get("seconds_per_alert_mean", np.nan)
              for s in sorted(R["ethicguard_full_record"])]
         L.append(f"| + SHAP explanations | same as record-level row (detection unchanged) | | | cost: {np.nanmean(t):.2f} s per alert |")
+    J["table3_posthoc"] = {}
+    for label, cfg, unit in TABLE3_POSTHOC:
+        if cfg not in R:
+            continue
+        g = "none" if unit == "none" else f"({meta['dp_' + unit]['epsilon']:g}, {meta['dp_' + unit]['delta']:g})-DP, {unit}-level"
+        L.append(f"| {label} | {ms(col(R, cfg, 'f1'))} | {ms(col(R, cfg, 'auc_roc'))} | {ms(col(R, cfg, 'fpr'), 4)} | {g} |")
+        J["table3_posthoc"][cfg] = {m: col(R, cfg, m) for m in ("f1", "auc_roc", "fpr")}
     L += ["", "## Differential-privacy parameters (Stage 2)", "",
           "| Unit | ε | δ | dim | T (days) | L2 sensitivity | σ (analytic GM, used) | σ (classic bound) |",
           "|---|---|---|---|---|---|---|---|"]
@@ -102,6 +126,19 @@ def main(argv=None):
         if "ethicguard_nopp" in R:
             L.append(f"| ∞ (no DP) | 0 | {ms(col(R, 'ethicguard_nopp', 'f1'))} | {ms(col(R, 'ethicguard_nopp', 'auc_roc'))} | "
                      f"{ms(col(R, 'ethicguard_nopp', 'fpr'), 4)} |")
+    rows_ph = [(e, f"iforest_only_sweep_eps_{e:g}") for e, _ in sw]
+    if any(cfg in R for _, cfg in rows_ph):
+        L += ["", "## Privacy budget sweep — post-hoc Isolation Forest only (record-level, test F1)", "",
+              "| ε | σ | F1 | AUC-ROC | FPR |", "|---|---|---|---|---|"]
+        J["sweep_posthoc"] = {}
+        for (e, cfg), (_, key) in zip(rows_ph, sw):
+            if cfg in R:
+                L.append(f"| {e:g} | {meta['dp_sweep'][key]['sigma_analytic']:.2f} | {ms(col(R, cfg, 'f1'))} | "
+                         f"{ms(col(R, cfg, 'auc_roc'))} | {ms(col(R, cfg, 'fpr'), 4)} |")
+                J["sweep_posthoc"][cfg] = {m: col(R, cfg, m) for m in ("f1", "auc_roc", "fpr")}
+        if "iforest_only" in R:
+            L.append(f"| ∞ (no DP) | 0 | {ms(col(R, 'iforest_only', 'f1'))} | {ms(col(R, 'iforest_only', 'auc_roc'))} | "
+                     f"{ms(col(R, 'iforest_only', 'fpr'), 4)} |")
     ref = "ethicguard_full_record"
     comps = [cfg for _, _, cfg in TABLE2 if cfg in R and cfg != ref]
     if ref in R and comps:
@@ -123,6 +160,12 @@ def main(argv=None):
         L += ["", f"**Privacy cost (computed once, used everywhere):** mean test F1 {a_:.3f} (no DP) → {b_:.3f} "
               f"(record-level DP) = {a_ - b_:+.3f} absolute, {100 * (a_ - b_) / a_ if a_ else float('nan'):.1f}% relative."]
         J["privacy_cost"] = {"f1_nopp": a_, "f1_dp_record": b_, "abs": a_ - b_, "rel_pct": 100 * (a_ - b_) / a_ if a_ else None}
+    if "iforest_only" in R and "iforest_only_record" in R:
+        a_, b_ = np.mean(col(R, "iforest_only", "f1")), np.mean(col(R, "iforest_only_record", "f1"))
+        L += ["", f"**Privacy cost, post-hoc Isolation-Forest-only detector:** mean test F1 {a_:.3f} (no DP) → {b_:.3f} "
+              f"(record-level DP) = {a_ - b_:+.3f} absolute, {100 * (a_ - b_) / a_ if a_ else float('nan'):.1f}% relative."]
+        J["privacy_cost_iforest_only_posthoc"] = {"f1_no_dp": a_, "f1_dp_record": b_, "abs": a_ - b_,
+                                                  "rel_pct": 100 * (a_ - b_) / a_ if a_ else None}
     open(os.path.join(a.out, "tables.md"), "w").write("\n".join(L) + "\n")
     json.dump(J, open(os.path.join(a.out, "tables.json"), "w"), indent=1, default=float)
     print("\n".join(L))
